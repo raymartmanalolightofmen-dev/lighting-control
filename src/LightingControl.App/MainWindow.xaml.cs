@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using LightingControl.Engine;
 using LightingControl.Remote;
+using ShowEffect = LightingControl.Engine.Effect;
 
 namespace LightingControl.App;
 
@@ -239,11 +240,11 @@ public partial class MainWindow : Window
 
     private void BuildEffectButtons()
     {
-        foreach (var effect in Enum.GetValues<Effect>())
+        foreach (var effect in Enum.GetValues<ShowEffect>())
         {
             var b = new Button
             {
-                Content = effect == Effect.None ? "Off" : effect.ToString(),
+                Content = effect == ShowEffect.None ? "Off" : effect.ToString(),
                 Tag = effect.ToString().ToLowerInvariant(),
                 Margin = new Thickness(0, 0, 4, 4),
                 Padding = new Thickness(4, 7, 4, 7),
