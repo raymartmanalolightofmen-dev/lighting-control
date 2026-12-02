@@ -18,3 +18,5 @@ jobs:
         run: swift test
       - name: Release demo (dry run, 1,024 universes)
         run: swift run -c release dmx-demo --dry-run --seconds 5
+      - name: Build without SwiftPM (build.sh)
+        run: ./build.sh && .build/manual/dmx-demo --dry-run --universes 4 --seconds 2

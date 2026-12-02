@@ -33,7 +33,14 @@ Early prototype. This first piece is the DMX engine, which has no UI yet.
 
 ## Run it
 
-Requires Xcode 15 or later (Swift 5.9+) on macOS 13 or later.
+Requires Xcode 14 or later, or the Command Line Tools (Swift 5.7+), on macOS 13 or later.
+
+If `swift run` fails with "Invalid manifest", build without the package manager instead:
+
+```sh
+./build.sh
+.build/manual/dmx-demo --universes 4
+```
 
 ```sh
 swift test
