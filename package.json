@@ -1,0 +1,24 @@
+{
+  "name": "lighting-control",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Web-based DMX lighting control scaling to 1,024 universes, with a built-in remote",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "start": "npm run build && node dist/src/main.js",
+    "demo": "npm run build && node dist/src/main.js --dry-run",
+    "test": "npm run build && node --test \"dist/test/*.test.js\""
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.3"
+  }
+}
