@@ -1,53 +1,51 @@
 # Lighting Control
 
-A macOS lighting control app built to scale to **1,024 DMX universes**
-(524,288 channels) over the network, with a **web remote** that runs in any
-phone or tablet browser.
+A Windows lighting controller built to scale to **1,024 DMX universes**
+(524,288 channels), with a **phone and tablet remote** built in.
 
-## Status
+```
+Windows app (engine + interface) ──sACN / Art-Net──▶ Lights
+        │
+        └── built-in web server ──Wi-Fi──▶ Phone / tablet remote (any browser)
+```
 
-Early prototype. This first piece is the DMX engine, which has no UI yet.
+## Try it
+
+1. Open the latest successful **CI** run under the repository's **Actions** tab.
+2. Download **LightingControl-Windows-x64** from the Artifacts section and unzip it.
+3. Run **LightingControl.exe**. It's a single self-contained file, so .NET doesn't need to be installed.
+   - Windows SmartScreen may warn because the app isn't signed yet. Choose *More info*, then *Run anyway*.
+   - When Windows Firewall asks, allow access on **private networks**. That lets the lights and the phone remote reach the app.
+4. To use a phone as the remote, open the address shown under **Phone remote** in the app. The phone must be on the same Wi-Fi.
+
+## What's in it
 
 | Part | State |
 | --- | --- |
-| DMX engine (patching, logical values → DMX, change tracking) | Prototype |
-| sACN (E1.31) and Art-Net output | Prototype |
-| Built-in web server + web remote | Planned |
-| Fixture library (Open Fixture Library import) | Planned |
-| Mac app UI (SwiftUI) | Planned |
+| DMX engine: patching, 0-1 logical values rendered to 8/16-bit DMX, change tracking, 1,024 universes | Working |
+| sACN (multicast or unicast) and Art-Net output with keep-alives | Working |
+| Windows app: stage preview, selection, colour, intensity, pan/tilt, effects, master, blackout, output settings | First version |
+| Stage designer: drag fixtures from a library onto the stage, auto-patching, drag to arrange, rename and re-address, delete, save/open `.lcshow` files | First version |
+| Preset palette: presets and sequences in folders, layered on the programmer (newest wins), crossfades, BPM-synced sequences | First version |
+| Control panel: cue buttons, group and speed faders, master, BPM with tap tempo, release all (also on the phone remote) | First version |
+| Context-aware shortcuts panel and keyboard shortcuts | First version |
+| Phone remote served by the app, live-synced over WebSocket | Working |
+| Full fixture library, cue lists with timing, installer | Planned |
 
-## How the engine works
+## Project layout
 
-- Fixtures are patched from a `FixtureProfile` (8-bit or 16-bit channels) to
-  a universe and start channel. Overlaps and out-of-range addresses are rejected.
-- Every fixture property is stored as a normalized value from 0 to 1. DMX bytes
-  are produced only at the last step, in `DMXEngine.render()`.
-- Patching compiles fixtures into a flat list of render operations, so a
-  frame is a single loop over plain arrays. `render()` reports which universes
-  changed.
-- `OutputScheduler` sends only patched universes. Each one goes out when it
-  changes, plus a keep-alive packet every 0.8 seconds.
-- `SACNTransport` maps engine universe 0 to sACN universe 1, using multicast
-  by default or a single unicast target. `ArtNetTransport` maps engine
-  universe 0 to port address 0, with up to 32,768 port addresses.
+- `src/LightingControl.Engine`: engine, packets, output, show logic and the controller that runs the 44 fps output loop. Cross-platform .NET 8.
+- `src/LightingControl.Remote`: built-in web server and phone remote page (`wwwroot`).
+- `src/LightingControl.App`: the WPF Windows application.
+- `tests/LightingControl.Tests`: xUnit tests, including a full 1,024-universe render and a remote round trip.
 
-## Run it
+## Develop
 
-Requires Xcode 14 or later, or the Command Line Tools (Swift 5.7+), on macOS 13 or later.
-
-If `swift run` fails with "Invalid manifest", build without the package manager instead:
+Needs the .NET 8 SDK. On Windows:
 
 ```sh
-./build.sh
-.build/manual/dmx-demo --universes 4
+dotnet test
+dotnet run --project src/LightingControl.App
 ```
 
-```sh
-swift test
-# Rainbow chase across a fully patched 1,024-universe rig, without sending packets:
-swift run -c release dmx-demo --dry-run
-# Send sACN multicast on the local network:
-swift run -c release dmx-demo --universes 4
-# Art-Net to one node:
-swift run -c release dmx-demo --protocol artnet --target 192.168.1.50 --universes 4
-```
+The engine, remote and tests also build and run on macOS and Linux. The WPF app needs Windows.
