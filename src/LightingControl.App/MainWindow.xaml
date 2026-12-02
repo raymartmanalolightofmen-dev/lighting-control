@@ -3,7 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:LightingControl.App"
         Title="Lighting Control" Width="1320" Height="820" MinWidth="900" MinHeight="600"
-        Background="{StaticResource Bg}" WindowStartupLocation="CenterScreen">
+        Background="{StaticResource Bg}" WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="OnWindowKeyDown">
   <Grid>
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
@@ -24,7 +25,12 @@
               </LinearGradientBrush>
             </Ellipse.Fill>
           </Ellipse>
-          <TextBlock Text="Lighting Control" FontSize="15" FontWeight="SemiBold"/>
+          <TextBlock Text="Lighting Control" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,18,0"/>
+          <Button x:Name="DesignButton" Content="Design stage" Margin="0,0,6,0" Click="OnToggleDesign"
+                  ToolTip="Add, move and patch fixtures"/>
+          <Button Content="New" Margin="0,0,6,0" Click="OnNewShow" ToolTip="Start with an empty stage"/>
+          <Button Content="Open…" Margin="0,0,6,0" Click="OnOpenShow"/>
+          <Button Content="Save…" Margin="0" Click="OnSaveShow"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
           <TextBlock x:Name="FpsText" Foreground="{StaticResource Muted}" Margin="14,0,0,0" Text="– fps"/>
@@ -45,14 +51,67 @@
       <!-- Stage preview -->
       <Grid Grid.Column="0">
         <local:StageView x:Name="Stage"/>
-        <TextBlock Text="Click fixtures to select them. Ctrl+click adds to the selection." Foreground="{StaticResource Muted}"
-                   FontSize="12" Margin="12" VerticalAlignment="Bottom" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+        <TextBlock x:Name="StageHint" Text="Click fixtures to select them. Ctrl+click adds to the selection." Foreground="{StaticResource Muted}"
+                   FontSize="12" Margin="12" VerticalAlignment="Bottom" HorizontalAlignment="Right" IsHitTestVisible="False"/>
+        <Border x:Name="LibraryPanel" Visibility="Collapsed" Width="230" HorizontalAlignment="Left" Margin="10"
+                VerticalAlignment="Top" Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock Style="{StaticResource CardTitle}" Text="FIXTURE LIBRARY"/>
+            <TextBlock Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"
+                       Text="Drag a fixture onto the stage, or double-click to add it in the middle."/>
+            <ListBox x:Name="LibraryList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource Text}"
+                     DisplayMemberPath="Label"
+                     PreviewMouseLeftButtonDown="OnLibraryMouseDown" PreviewMouseMove="OnLibraryMouseMove"
+                     MouseDoubleClick="OnLibraryDoubleClick">
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                  <Setter Property="Padding" Value="8,7"/>
+                  <Setter Property="Margin" Value="0,0,0,4"/>
+                  <Setter Property="Cursor" Value="Hand"/>
+                  <Setter Property="Background" Value="#222939"/>
+                  <Setter Property="Foreground" Value="#E8EBF2"/>
+                </Style>
+              </ListBox.ItemContainerStyle>
+            </ListBox>
+          </StackPanel>
+        </Border>
       </Grid>
 
       <!-- Control panel -->
       <Border Grid.Column="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12">
           <StackPanel>
+            <Border x:Name="DesignCard" Style="{StaticResource Card}" Visibility="Collapsed" BorderBrush="{StaticResource Accent}">
+              <StackPanel>
+                <TextBlock Style="{StaticResource CardTitle}" Text="FIXTURE"/>
+                <TextBlock x:Name="DesignSummary" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"
+                           Text="Select a fixture on the stage to edit it."/>
+                <StackPanel x:Name="DesignFields">
+                  <TextBlock Foreground="{StaticResource Muted}" FontSize="12" Text="Name"/>
+                  <TextBox x:Name="NameBox" Margin="0,4,0,8"/>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="10"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                      <TextBlock Foreground="{StaticResource Muted}" FontSize="12" Text="Universe (1-1024)"/>
+                      <TextBox x:Name="UniverseBox" Margin="0,4,0,8"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Foreground="{StaticResource Muted}" FontSize="12" Text="Start channel (1-512)"/>
+                      <TextBox x:Name="ChannelBox" Margin="0,4,0,8"/>
+                    </StackPanel>
+                  </Grid>
+                  <Button Content="Apply" HorizontalAlignment="Left" Click="OnApplyFixture"/>
+                </StackPanel>
+                <Button x:Name="DeleteButton" Content="Delete selected" HorizontalAlignment="Left" Margin="0,6,0,0"
+                        Foreground="#FF9AA5" Click="OnDeleteFixtures"/>
+                <TextBlock x:Name="DesignError" Foreground="#FF6F7D" TextWrapping="Wrap" FontSize="12"/>
+              </StackPanel>
+            </Border>
+
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <DockPanel>

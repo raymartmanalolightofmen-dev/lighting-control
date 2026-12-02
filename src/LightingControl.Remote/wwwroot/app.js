@@ -6,6 +6,8 @@ const canvas = $('stage');
 const ctx = canvas.getContext('2d');
 
 let state = null;
+let byId = new Map();
+const fixture = (id) => byId.get(id);
 let socket = null;
 let selected = new Set();
 const pending = new Map(); // coalesces rapid slider changes into one message per frame
@@ -20,6 +22,9 @@ function connect(delay = 0) {
       const msg = JSON.parse(e.data);
       if (msg.type === 'state') {
         state = msg;
+        byId = new Map(state.fixtures.map((f) => [f.id, f]));
+        // Drop selections of fixtures that were deleted in the app.
+        for (const id of [...selected]) if (!byId.has(id)) selected.delete(id);
         syncControls();
       }
     };
@@ -58,7 +63,7 @@ function setSelection(ids) {
 
 function updateSelectionUI() {
   $('sel-count').textContent = `${selected.size} selected`;
-  const hasHeads = state && [...selected].some((id) => state.fixtures[id]?.hasPosition);
+  const hasHeads = state && [...selected].some((id) => fixture(id)?.hasPosition);
   $('position-card').hidden = !hasHeads;
   syncSelectedControls();
 }
@@ -120,7 +125,7 @@ function xyFromEvent(e) {
   const pan = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
   const tilt = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
   setXYDot(pan, tilt);
-  const ids = selectedIds().filter((id) => state.fixtures[id]?.hasPosition);
+  const ids = selectedIds().filter((id) => fixture(id)?.hasPosition);
   send('position', { type: 'fixtures', ids, pan, tilt });
 }
 xy.addEventListener('pointerdown', (e) => { xyDragging = true; xy.setPointerCapture(e.pointerId); xyFromEvent(e); });
@@ -128,7 +133,7 @@ xy.addEventListener('pointermove', (e) => { if (xyDragging) xyFromEvent(e); });
 xy.addEventListener('pointerup', () => { xyDragging = false; });
 $('center').addEventListener('click', () => {
   setXYDot(0.5, 0.5);
-  const ids = selectedIds().filter((id) => state.fixtures[id]?.hasPosition);
+  const ids = selectedIds().filter((id) => fixture(id)?.hasPosition);
   send('position', { type: 'fixtures', ids, pan: 0.5, tilt: 0.5 });
 });
 function setXYDot(pan, tilt) {
@@ -185,7 +190,7 @@ function syncControls() {
 
 function syncSelectedControls() {
   if (!state) return;
-  const first = state.fixtures[selectedIds()[0]];
+  const first = fixture(selectedIds()[0]);
   if (!first) return;
   setSlider('dimmer', first.dimmer);
   if (activeInput !== $('color-input')) $('color-input').value = rgbToHex(first.color);

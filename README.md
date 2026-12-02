@@ -25,8 +25,9 @@ Windows app (engine + interface) ──sACN / Art-Net──▶ Lights
 | DMX engine: patching, 0-1 logical values rendered to 8/16-bit DMX, change tracking, 1,024 universes | Working |
 | sACN (multicast or unicast) and Art-Net output with keep-alives | Working |
 | Windows app: stage preview, selection, colour, intensity, pan/tilt, effects, master, blackout, output settings | First version |
+| Stage designer: drag fixtures from a library onto the stage, auto-patching, drag to arrange, rename and re-address, delete, save/open `.lcshow` files | First version |
 | Phone remote served by the app, live-synced over WebSocket | Working |
-| Patch editor, fixture library, presets, cues, cuelists, live pages, installer | Planned |
+| Full fixture library, presets, cues, cuelists, live pages, installer | Planned |
 
 ## Project layout
 

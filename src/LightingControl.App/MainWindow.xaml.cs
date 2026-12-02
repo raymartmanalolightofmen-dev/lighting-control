@@ -1,9 +1,11 @@
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using LightingControl.Engine;
 using LightingControl.Remote;
 using ShowEffect = LightingControl.Engine.Effect;
@@ -25,6 +27,8 @@ public partial class MainWindow : Window
     private StateSnapshot? _state;
     private bool _syncing;
     private bool _padDragging;
+    private bool _design;
+    private Point? _libraryDragStart;
 
     public MainWindow()
     {
@@ -45,6 +49,9 @@ public partial class MainWindow : Window
         _controller.Start();
 
         Stage.FixtureClicked += OnFixtureClicked;
+        Stage.FixturesDragged += (dx, dy) => _controller.MoveFixtures(_selected, dx, dy);
+        Stage.LibraryDropped += OnLibraryDropped;
+        LibraryList.ItemsSource = FixtureLibrary.Items;
         _uiTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
         _uiTimer.Tick += (_, _) => Refresh();
         _uiTimer.Start();
@@ -84,6 +91,7 @@ public partial class MainWindow : Window
     private void Refresh()
     {
         _state = _controller.Snapshot();
+        if (_selected.RemoveWhere(id => Fixture(id) is null) > 0) SelectionChanged();
         var stats = _state.Stats;
         FpsText.Text = $"{stats.Fps:F0} fps";
         LoadText.Text = $"{stats.FrameMs:F1} ms/frame";
@@ -107,7 +115,7 @@ public partial class MainWindow : Window
             BlackoutButton.Background = new SolidColorBrush(show.Blackout ? Color.FromRgb(0xFF, 0x4D, 0x5E) : Color.FromRgb(0x2A, 0x14, 0x18));
             BlackoutButton.Foreground = show.Blackout ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xFF, 0x9A, 0xA5));
 
-            var first = _selected.Count > 0 ? _state.Fixtures.ElementAtOrDefault(_selected.Min()) : null;
+            var first = _selected.Count > 0 ? Fixture(_selected.Min()) : null;
             if (first is not null)
             {
                 SyncSlider(DimmerSlider, DimmerValue, first.Dimmer);
@@ -139,8 +147,10 @@ public partial class MainWindow : Window
         {
             if (!_selected.Remove(id.Value)) _selected.Add(id.Value);
         }
-        else
+        else if (!(_design && _selected.Contains(id.Value)))
         {
+            // In design mode, pressing on an already-selected fixture keeps the
+            // group selected so it can be dragged together.
             _selected.Clear();
             _selected.Add(id.Value);
         }
@@ -160,9 +170,165 @@ public partial class MainWindow : Window
     private void SelectionChanged()
     {
         SelectionCount.Text = $"{_selected.Count} selected";
-        bool heads = _state is not null && _selected.Any(id => _state.Fixtures.ElementAtOrDefault(id)?.HasPosition == true);
+        bool heads = _selected.Any(id => Fixture(id)?.HasPosition == true);
         PositionCard.Visibility = heads ? Visibility.Visible : Visibility.Collapsed;
-        Refresh();
+        UpdateDesignCard();
+        Stage.Update(_state ?? _controller.Snapshot(), _selected);
+    }
+
+    private FixtureState? Fixture(int id) => _state?.Fixtures.FirstOrDefault(f => f.Id == id);
+
+    // ---------- stage design ----------
+
+    private void OnToggleDesign(object sender, RoutedEventArgs e)
+    {
+        _design = !_design;
+        Stage.DesignMode = _design;
+        LibraryPanel.Visibility = _design ? Visibility.Visible : Visibility.Collapsed;
+        DesignCard.Visibility = _design ? Visibility.Visible : Visibility.Collapsed;
+        DesignButton.Content = _design ? "Done designing" : "Design stage";
+        DesignButton.Background = _design ? (Brush)FindResource("Accent") : (Brush)FindResource("ButtonBg");
+        StageHint.Text = _design
+            ? "Drag fixtures to move them. Ctrl+click to select several. Delete key removes the selection."
+            : "Click fixtures to select them. Ctrl+click adds to the selection.";
+        UpdateDesignCard();
+    }
+
+    private void UpdateDesignCard()
+    {
+        if (!_design) return;
+        DesignError.Text = "";
+        var single = _selected.Count == 1 ? Fixture(_selected.First()) : null;
+        DesignFields.Visibility = single is not null ? Visibility.Visible : Visibility.Collapsed;
+        DeleteButton.Visibility = _selected.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (single is not null)
+        {
+            DesignSummary.Text = $"{single.Profile}, {single.Footprint} channels, uses {single.Universe}.{single.Channel}-{single.Universe}.{single.Channel + single.Footprint - 1}";
+            NameBox.Text = single.Name;
+            UniverseBox.Text = single.Universe.ToString();
+            ChannelBox.Text = single.Channel.ToString();
+        }
+        else
+        {
+            DesignSummary.Text = _selected.Count == 0
+                ? "Select a fixture on the stage to edit it, or drag one in from the library."
+                : $"{_selected.Count} fixtures selected. Drag them together on the stage, or delete them.";
+        }
+    }
+
+    private void OnApplyFixture(object sender, RoutedEventArgs e)
+    {
+        if (_selected.Count != 1) return;
+        if (!int.TryParse(UniverseBox.Text, out int universe) || !int.TryParse(ChannelBox.Text, out int channel))
+        {
+            DesignError.Text = "Universe and channel must be whole numbers.";
+            return;
+        }
+        try
+        {
+            _controller.EditFixture(_selected.First(), NameBox.Text, new DmxAddress(universe - 1, channel));
+            _state = _controller.Snapshot();
+            UpdateDesignCard();
+        }
+        catch (PatchException ex)
+        {
+            DesignError.Text = ex.Message;
+        }
+    }
+
+    private void OnDeleteFixtures(object sender, RoutedEventArgs e)
+    {
+        _controller.RemoveFixtures(_selected);
+        _selected.Clear();
+        _state = _controller.Snapshot();
+        SelectionChanged();
+    }
+
+    private void OnWindowKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_design && e.Key == Key.Delete && Keyboard.FocusedElement is not TextBox && _selected.Count > 0)
+        {
+            OnDeleteFixtures(sender, e);
+            e.Handled = true;
+        }
+    }
+
+    private void OnLibraryMouseDown(object sender, MouseButtonEventArgs e) => _libraryDragStart = e.GetPosition(LibraryList);
+
+    private void OnLibraryMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _libraryDragStart is not { } start) return;
+        var delta = e.GetPosition(LibraryList) - start;
+        if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        if (LibraryList.SelectedItem is not LibraryItem item) return;
+        _libraryDragStart = null;
+        DragDrop.DoDragDrop(LibraryList, new DataObject(StageView.LibraryFormat, item.Key), DragDropEffects.Copy);
+    }
+
+    private void OnLibraryDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (LibraryList.SelectedItem is LibraryItem item) OnLibraryDropped(item.Key, 0.5, 0.5);
+    }
+
+    private void OnLibraryDropped(string key, double x, double y)
+    {
+        if (FixtureLibrary.Find(key) is not { } item) return;
+        try
+        {
+            int id = _controller.AddFixture(item, x, y);
+            _state = _controller.Snapshot();
+            _selected.Clear();
+            _selected.Add(id);
+            SelectionChanged();
+        }
+        catch (PatchException ex)
+        {
+            DesignError.Text = ex.Message;
+        }
+    }
+
+    private const string ShowFilter = "Lighting Control show (*.lcshow)|*.lcshow|All files (*.*)|*.*";
+
+    private void OnNewShow(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, "Remove every fixture and start with an empty stage?", "New show",
+                MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        _controller.NewShow();
+        _selected.Clear();
+        if (!_design) OnToggleDesign(sender, e);
+        SelectionChanged();
+    }
+
+    private void OnOpenShow(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog { Filter = ShowFilter, DefaultExt = ShowFile.Extension };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            _controller.LoadShow(dialog.FileName);
+            _selected.Clear();
+            Title = $"Lighting Control - {System.IO.Path.GetFileNameWithoutExtension(dialog.FileName)}";
+            SelectionChanged();
+        }
+        catch (Exception ex) when (ex is InvalidDataException or PatchException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"Couldn't open the show: {ex.Message}", "Open show", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnSaveShow(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog { Filter = ShowFilter, DefaultExt = ShowFile.Extension, FileName = "My show" };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            _controller.SaveShow(dialog.FileName);
+            Title = $"Lighting Control - {System.IO.Path.GetFileNameWithoutExtension(dialog.FileName)}";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"Couldn't save the show: {ex.Message}", "Save show", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     /// <summary>Selected fixtures, or every fixture when nothing is selected.</summary>
@@ -228,7 +394,7 @@ public partial class MainWindow : Window
     }
 
     private List<int> HeadTargets() =>
-        _selected.Where(id => _state?.Fixtures.ElementAtOrDefault(id)?.HasPosition == true).ToList();
+        _selected.Where(id => Fixture(id)?.HasPosition == true).ToList();
 
     private void PlaceDot(double pan, double tilt)
     {

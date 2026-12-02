@@ -32,7 +32,8 @@ public sealed class DmxEngine
 
     private readonly List<double> _values = new();
     private readonly List<RenderOp> _ops = new();
-    private readonly List<FixtureRecord> _fixtures = new();
+    private readonly List<FixtureRecord?> _fixtures = new();   // null = removed; ids are never reused
+    private readonly HashSet<int> _pendingChanged = new();       // universes zeroed by unpatch/readdress
     private readonly int[] _occupancy;      // fixture id + 1 per channel, 0 = free
     private readonly bool[] _universeInUse;
 
@@ -50,7 +51,9 @@ public sealed class DmxEngine
     /// <summary>Rendered DMX bytes for all universes, back to back.</summary>
     public byte[] Output { get; }
 
-    public int FixtureCount => _fixtures.Count;
+    public int FixtureCount => _fixtures.Count(f => f is not null);
+
+    public bool IsPatched(int fixture) => fixture >= 0 && fixture < _fixtures.Count && _fixtures[fixture] is not null;
 
     public int UniversesInUse => _universeInUse.Count(u => u);
 
@@ -63,24 +66,7 @@ public sealed class DmxEngine
     /// <summary>Patches a fixture and returns its id.</summary>
     public int Patch(FixtureProfile profile, DmxAddress address)
     {
-        var (universe, channel) = (address.Universe, address.Channel);
-        if (universe < 0 || universe >= UniverseCount)
-            throw new PatchException(PatchErrorKind.UniverseOutOfRange, $"Universe {universe + 1} does not exist.");
-        if (channel < 1 || channel > ChannelsPerUniverse)
-            throw new PatchException(PatchErrorKind.ChannelOutOfRange, $"Channel {channel} is outside 1-512.");
-        if (channel + profile.Footprint - 1 > ChannelsPerUniverse)
-            throw new PatchException(PatchErrorKind.DoesNotFit, $"{profile.Name} needs {profile.Footprint} channels and does not fit at {address}.");
-
-        int start = universe * ChannelsPerUniverse + (channel - 1);
-        for (int o = start; o < start + profile.Footprint; o++)
-        {
-            if (_occupancy[o] != 0)
-            {
-                int existing = _occupancy[o] - 1;
-                throw new PatchException(PatchErrorKind.Overlap, $"Channels at {address} are already used by fixture {existing}.", existing);
-            }
-        }
-
+        int start = ValidateAddress(profile, address, ignoreFixture: null);
         int id = _fixtures.Count;
         int firstValue = _values.Count;
         var index = new Dictionary<Attribute, int>();
@@ -94,9 +80,91 @@ public sealed class DmxEngine
             offset += c.Width;
         }
         Array.Fill(_occupancy, id + 1, start, profile.Footprint);
-        _universeInUse[universe] = true;
+        _universeInUse[address.Universe] = true;
         _fixtures.Add(new FixtureRecord(profile, address, firstValue, index));
         return id;
+    }
+
+    /// <summary>Removes a fixture. Its channels are set to 0 on the next frame.</summary>
+    public void Unpatch(int fixture)
+    {
+        var r = Record(fixture);
+        int start = StartOf(r.Address);
+        ReleaseChannels(r, start);
+        int first = r.FirstValue, count = r.Profile.Channels.Count;
+        _ops.RemoveAll(op => op.ValueIndex >= first && op.ValueIndex < first + count);
+        _fixtures[fixture] = null;
+        RefreshUniverseInUse(r.Address.Universe);
+    }
+
+    /// <summary>Moves a fixture to a new DMX address. Throws PatchException if it can't go there.</summary>
+    public void Readdress(int fixture, DmxAddress address)
+    {
+        var r = Record(fixture);
+        int newStart = ValidateAddress(r.Profile, address, ignoreFixture: fixture);
+        int oldStart = StartOf(r.Address);
+        ReleaseChannels(r, oldStart);
+        int first = r.FirstValue, count = r.Profile.Channels.Count;
+        for (int i = 0; i < _ops.Count; i++)
+        {
+            var op = _ops[i];
+            if (op.ValueIndex >= first && op.ValueIndex < first + count)
+                _ops[i] = op with { Offset = newStart + (op.Offset - oldStart) };
+        }
+        Array.Fill(_occupancy, fixture + 1, newStart, r.Profile.Footprint);
+        _fixtures[fixture] = r with { Address = address };
+        _universeInUse[address.Universe] = true;
+        RefreshUniverseInUse(r.Address.Universe);
+        _pendingChanged.Add(address.Universe);
+    }
+
+    /// <summary>First address with <paramref name="footprint"/> free consecutive channels, searching from <paramref name="startUniverse"/>.</summary>
+    public DmxAddress? FindFreeAddress(int footprint, int startUniverse = 0)
+    {
+        for (int u = Math.Max(0, startUniverse); u < UniverseCount; u++)
+        {
+            int run = 0;
+            for (int c = 0; c < ChannelsPerUniverse; c++)
+            {
+                run = _occupancy[u * ChannelsPerUniverse + c] == 0 ? run + 1 : 0;
+                if (run == footprint) return new DmxAddress(u, c - footprint + 2);
+            }
+        }
+        return null;
+    }
+
+    private int ValidateAddress(FixtureProfile profile, DmxAddress address, int? ignoreFixture)
+    {
+        var (universe, channel) = (address.Universe, address.Channel);
+        if (universe < 0 || universe >= UniverseCount)
+            throw new PatchException(PatchErrorKind.UniverseOutOfRange, $"Universe {universe + 1} does not exist.");
+        if (channel < 1 || channel > ChannelsPerUniverse)
+            throw new PatchException(PatchErrorKind.ChannelOutOfRange, $"Channel {channel} is outside 1-512.");
+        if (channel + profile.Footprint - 1 > ChannelsPerUniverse)
+            throw new PatchException(PatchErrorKind.DoesNotFit, $"{profile.Name} needs {profile.Footprint} channels and does not fit at {address}.");
+        int start = StartOf(address);
+        for (int o = start; o < start + profile.Footprint; o++)
+        {
+            int owner = _occupancy[o] - 1;
+            if (owner >= 0 && owner != ignoreFixture)
+                throw new PatchException(PatchErrorKind.Overlap, $"Channels at {address} are already used by fixture {owner}.", owner);
+        }
+        return start;
+    }
+
+    private static int StartOf(DmxAddress a) => a.Universe * ChannelsPerUniverse + (a.Channel - 1);
+
+    private void ReleaseChannels(FixtureRecord r, int start)
+    {
+        Array.Clear(_occupancy, start, r.Profile.Footprint);
+        Array.Clear(Output, start, r.Profile.Footprint);
+        _pendingChanged.Add(r.Address.Universe);
+    }
+
+    private void RefreshUniverseInUse(int universe)
+    {
+        int start = universe * ChannelsPerUniverse;
+        _universeInUse[universe] = Array.FindIndex(_occupancy, start, ChannelsPerUniverse, v => v != 0) >= 0;
     }
 
     /// <summary>Sets one property (0..1). Properties the fixture lacks are ignored.</summary>
@@ -123,6 +191,8 @@ public sealed class DmxEngine
     {
         var output = Output;
         var changed = new bool[UniverseCount];
+        foreach (int u in _pendingChanged) changed[u] = true;
+        _pendingChanged.Clear();
         var values = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_values);
         var ops = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_ops);
         foreach (ref readonly var op in ops)
@@ -163,7 +233,7 @@ public sealed class DmxEngine
     }
 
     private FixtureRecord Record(int fixture) =>
-        fixture >= 0 && fixture < _fixtures.Count ? _fixtures[fixture] : throw new ArgumentOutOfRangeException(nameof(fixture), $"No fixture with id {fixture}.");
+        fixture >= 0 && fixture < _fixtures.Count && _fixtures[fixture] is { } r ? r : throw new ArgumentOutOfRangeException(nameof(fixture), $"No fixture with id {fixture}.");
 
     private static double Clamp(double v) => double.IsNaN(v) ? 0 : Math.Clamp(v, 0, 1);
 }

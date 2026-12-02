@@ -17,11 +17,36 @@ public sealed class StageView : FrameworkElement
     private static readonly Brush LabelBrush = Freeze(new SolidColorBrush(Color.FromRgb(0x8B, 0x93, 0xA7)));
     private static readonly Typeface LabelFace = new("Segoe UI");
 
+    public const string LibraryFormat = "LightingControl.LibraryItem";
+    private static readonly Pen GridPen = Freeze(new Pen(Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF))), 1));
+
     private StateSnapshot? _state;
+    private Point? _dragLast;
+    private bool _dropHover;
     private IReadOnlySet<int> _selected = new HashSet<int>();
 
     /// <summary>Raised on click: fixture id (or null for empty space) and whether Ctrl was held.</summary>
     public event Action<int?, bool>? FixtureClicked;
+
+    /// <summary>Design mode: selected fixtures were dragged by (dx, dy) as fractions of the stage size.</summary>
+    public event Action<double, double>? FixturesDragged;
+
+    /// <summary>Design mode: a library item (key) was dropped at (x, y), 0..1.</summary>
+    public event Action<string, double, double>? LibraryDropped;
+
+    private bool _designMode;
+
+    /// <summary>When on, fixtures can be dragged around and library items dropped onto the stage.</summary>
+    public bool DesignMode
+    {
+        get => _designMode;
+        set
+        {
+            _designMode = value;
+            AllowDrop = value;
+            InvalidateVisual();
+        }
+    }
 
     public StageView()
     {
@@ -40,8 +65,20 @@ public sealed class StageView : FrameworkElement
     {
         double w = ActualWidth, h = ActualHeight;
         dc.DrawRectangle(Floor, null, new Rect(0, 0, w, h));
-        foreach (double y in new[] { 0.2, 0.52, 0.78 })
-            dc.DrawLine(Truss, new Point(w * 0.05, h * y), new Point(w * 0.95, h * y));
+        if (DesignMode)
+        {
+            for (int i = 1; i < 20; i++)
+            {
+                dc.DrawLine(GridPen, new Point(w * i / 20, 0), new Point(w * i / 20, h));
+                dc.DrawLine(GridPen, new Point(0, h * i / 20), new Point(w, h * i / 20));
+            }
+            if (_dropHover) dc.DrawRectangle(null, new Pen(new SolidColorBrush(Color.FromRgb(0x5B, 0x8C, 0xFF)), 3), new Rect(1.5, 1.5, w - 3, h - 3));
+        }
+        else
+        {
+            foreach (double y in new[] { 0.2, 0.52, 0.78 })
+                dc.DrawLine(Truss, new Point(w * 0.05, h * y), new Point(w * 0.95, h * y));
+        }
         if (_state is null) return;
 
         double scale = Math.Clamp(w / 900, 0.55, 1.2);
@@ -96,7 +133,14 @@ public sealed class StageView : FrameworkElement
                 if (f.Kind == "pixel") dc.DrawRectangle(null, SelectPen, new Rect(c.X - s - 4, c.Y - s - 4, s * 2 + 8, s * 2 + 8));
                 else dc.DrawEllipse(null, SelectPen, c, s + 5, s + 5);
             }
-            if (f.Kind != "pixel" && w > 500)
+            if (DesignMode)
+            {
+                var label = new FormattedText($"{f.Name}  {f.Universe}.{f.Channel}", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                    LabelFace, 10, LabelBrush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                if (f.Kind != "pixel" || _selected.Contains(f.Id))
+                    dc.DrawText(label, new Point(c.X - label.Width / 2, c.Y + s + 4));
+            }
+            else if (f.Kind != "pixel" && w > 500)
             {
                 var text = new FormattedText(f.Name, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, LabelFace, 11, LabelBrush,
                     VisualTreeHelper.GetDpi(this).PixelsPerDip);
@@ -126,6 +170,58 @@ public sealed class StageView : FrameworkElement
         bool additive = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
         int? hit = best is not null && bestD <= Size(best, scale) + 12 ? best.Id : null;
         FixtureClicked?.Invoke(hit, additive);
+        if (DesignMode && hit is not null && !additive)
+        {
+            _dragLast = p;
+            CaptureMouse();
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_dragLast is not { } last || e.LeftButton != MouseButtonState.Pressed || ActualWidth <= 0 || ActualHeight <= 0) return;
+        var p = e.GetPosition(this);
+        FixturesDragged?.Invoke((p.X - last.X) / ActualWidth, (p.Y - last.Y) / ActualHeight);
+        _dragLast = p;
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        _dragLast = null;
+        ReleaseMouseCapture();
+    }
+
+    protected override void OnDragOver(DragEventArgs e)
+    {
+        base.OnDragOver(e);
+        e.Effects = DesignMode && e.Data.GetDataPresent(LibraryFormat) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    protected override void OnDragEnter(DragEventArgs e)
+    {
+        base.OnDragEnter(e);
+        _dropHover = DesignMode && e.Data.GetDataPresent(LibraryFormat);
+        InvalidateVisual();
+    }
+
+    protected override void OnDragLeave(DragEventArgs e)
+    {
+        base.OnDragLeave(e);
+        _dropHover = false;
+        InvalidateVisual();
+    }
+
+    protected override void OnDrop(DragEventArgs e)
+    {
+        base.OnDrop(e);
+        _dropHover = false;
+        if (!DesignMode || e.Data.GetData(LibraryFormat) is not string key || ActualWidth <= 0 || ActualHeight <= 0) return;
+        var p = e.GetPosition(this);
+        LibraryDropped?.Invoke(key, p.X / ActualWidth, p.Y / ActualHeight);
+        e.Handled = true;
     }
 
     private static double Size(FixtureState f, double scale) =>

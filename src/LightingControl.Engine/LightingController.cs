@@ -7,8 +7,8 @@ public enum OutputMode { DryRun, SacnMulticast, SacnUnicast, ArtNet }
 public sealed record OutputSettings(OutputMode Mode = OutputMode.SacnMulticast, string? Target = null);
 
 public sealed record FixtureState(
-    int Id, string Name, string Kind, int Universe, int Channel, double X, double Y,
-    bool HasDimmer, bool HasPosition, ColorState Color, double Dimmer, double Pan, double Tilt,
+    int Id, string Name, string Kind, string Profile, int Universe, int Channel, int Footprint, double X, double Y,
+    bool HasDimmer, bool HasColor, bool HasPosition, ColorState Color, double Dimmer, double Pan, double Tilt,
     ColorState Output, double LivePan, double LiveTilt);
 
 public sealed record ColorState(double R, double G, double B);
@@ -121,13 +121,82 @@ public sealed class LightingController : IDisposable
         lock (_sync)
         {
             var fixtures = Show.Fixtures.Select(f => new FixtureState(
-                f.Id, f.Name, KindName(f.Kind), f.Address.Universe + 1, f.Address.Channel, f.X, f.Y,
-                f.HasDimmer, f.HasPosition, C(f.Color), R(f.Dimmer), R(f.Pan), R(f.Tilt),
+                f.Id, f.Name, KindName(f.Kind), f.Profile.Name, f.Address.Universe + 1, f.Address.Channel, f.Profile.Footprint,
+                f.X, f.Y, f.HasDimmer, f.HasColor, f.HasPosition, C(f.Color), R(f.Dimmer), R(f.Pan), R(f.Tilt),
                 C(f.Output), R(f.LivePan), R(f.LiveTilt))).ToList();
             var show = new ShowState(Show.Master, Show.Effect.ToString().ToLowerInvariant(), Show.Speed, Show.Blackout);
             var stats = new StatsState(R(_fps), R(_frameMs), _packetsPerSecond, Engine.UniversesInUse,
                 Engine.UniverseCount, Engine.FixtureCount, _outputLabel, RemoteClients);
             return new StateSnapshot(fixtures, show, stats);
+        }
+    }
+
+    // ---------- stage design ----------
+
+    /// <summary>Places a new fixture from the library at the first free address. Returns its id.</summary>
+    public int AddFixture(LibraryItem item, double x, double y)
+    {
+        lock (_sync) return Show.Add(item.Profile, null, Show.NextName(item.ShortName), item.Kind, x, y).Id;
+    }
+
+    public void RemoveFixtures(IEnumerable<int> ids)
+    {
+        lock (_sync)
+            foreach (int id in ids.ToList()) Show.Remove(id);
+    }
+
+    /// <summary>Moves fixtures on the stage by a fraction of its width/height.</summary>
+    public void MoveFixtures(IEnumerable<int> ids, double dx, double dy)
+    {
+        lock (_sync)
+        {
+            foreach (int id in ids)
+                if (Show.Find(id) is { } f) Show.Move(id, f.X + dx, f.Y + dy);
+        }
+    }
+
+    /// <summary>Renames and/or re-addresses one fixture. Throws PatchException if the address is taken.</summary>
+    public void EditFixture(int id, string name, DmxAddress address)
+    {
+        lock (_sync)
+        {
+            if (Show.Find(id) is not { } f) return;
+            if (f.Address != address) Show.Readdress(id, address);
+            if (!string.IsNullOrWhiteSpace(name)) f.Name = name.Trim();
+        }
+    }
+
+    /// <summary>Removes every fixture (an empty stage).</summary>
+    public void NewShow()
+    {
+        lock (_sync) Show.Clear();
+    }
+
+    public void SaveShow(string path)
+    {
+        string json;
+        lock (_sync) json = ShowFile.Serialize(Show);
+        File.WriteAllText(path, json);
+    }
+
+    /// <summary>Replaces the stage with the one in the file. On error the current stage is kept.</summary>
+    public void LoadShow(string path)
+    {
+        var file = ShowFile.Parse(File.ReadAllText(path));
+        lock (_sync)
+        {
+            var backup = ShowFile.Serialize(Show);
+            Show.Clear();
+            try
+            {
+                ShowFile.Apply(file, Show);
+            }
+            catch
+            {
+                Show.Clear();
+                ShowFile.Apply(ShowFile.Parse(backup), Show);
+                throw;
+            }
         }
     }
 
