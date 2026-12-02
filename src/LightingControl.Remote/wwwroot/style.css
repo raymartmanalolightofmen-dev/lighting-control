@@ -78,3 +78,13 @@ input[type=range] { width: 100%; height: 32px; accent-color: var(--accent); }
   .panel { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
   .stats .wide { display: none; }
 }
+
+.tempo { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--muted); }
+.beat { width: 10px; height: 10px; border-radius: 50%; background: #3a4256; }
+.beat.on { background: #ffcc33; box-shadow: 0 0 8px #ffcc33; }
+.ghost.small { padding: 3px 10px; font-size: 12px; }
+.cue-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; margin-bottom: 8px; }
+.cue-grid button { min-height: 52px; border-radius: 10px; background: #222939; border: 1px solid var(--line); padding: 6px; font-size: 13px; }
+.cue-grid button.active { background: #2f6b4f; border-color: #46c08a; color: #fff; box-shadow: 0 0 0 1px #46c08a inset; }
+.empty { font-size: 12px; margin: 0 0 8px; }
+#release { width: 100%; }

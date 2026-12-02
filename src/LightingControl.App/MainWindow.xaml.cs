@@ -105,6 +105,7 @@ public partial class MainWindow : Window
         {
             var show = _state.Show;
             SyncSlider(MasterSlider, MasterValue, show.Master);
+            SyncSlider(PanelMaster, PanelMasterValue, show.Master);
             SyncSlider(SpeedSlider, SpeedValue, show.Speed);
             foreach (Button b in EffectButtons.Children)
             {
@@ -126,6 +127,11 @@ public partial class MainWindow : Window
         {
             _syncing = false;
         }
+
+        RefreshPalette();
+        RefreshPanel();
+        RefreshTempo();
+        RefreshShortcuts();
     }
 
     private static void SyncSlider(Slider slider, TextBlock label, double value)
@@ -139,6 +145,7 @@ public partial class MainWindow : Window
 
     private void OnFixtureClicked(int? id, bool additive)
     {
+        _context = _design ? ShortcutContext.Design : ShortcutContext.Stage;
         if (id is null)
         {
             if (!additive) _selected.Clear();
@@ -192,6 +199,7 @@ public partial class MainWindow : Window
             ? "Drag fixtures to move them. Ctrl+click to select several. Delete key removes the selection."
             : "Click fixtures to select them. Ctrl+click adds to the selection.";
         UpdateDesignCard();
+        _context = _design ? ShortcutContext.Design : ShortcutContext.Stage;
     }
 
     private void UpdateDesignCard()
@@ -244,14 +252,6 @@ public partial class MainWindow : Window
         SelectionChanged();
     }
 
-    private void OnWindowKeyDown(object sender, KeyEventArgs e)
-    {
-        if (_design && e.Key == Key.Delete && Keyboard.FocusedElement is not TextBox && _selected.Count > 0)
-        {
-            OnDeleteFixtures(sender, e);
-            e.Handled = true;
-        }
-    }
 
     private void OnLibraryMouseDown(object sender, MouseButtonEventArgs e) => _libraryDragStart = e.GetPosition(LibraryList);
 
@@ -429,9 +429,23 @@ public partial class MainWindow : Window
 
     private void OnMasterChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (MasterValue is null) return;
-        MasterValue.Text = $"{Math.Round(e.NewValue * 100)}%";
-        if (!_syncing) _controller.Apply(new ShowChange(Master: e.NewValue));
+        // Shared by the programmer's master slider and the control panel's master fader.
+        if (MasterValue is null || PanelMasterValue is null) return;
+        string text = $"{Math.Round(e.NewValue * 100)}%";
+        MasterValue.Text = text;
+        PanelMasterValue.Text = text;
+        if (_syncing) return;
+        _controller.Apply(new ShowChange(Master: e.NewValue));
+        _syncing = true;
+        try
+        {
+            if (!ReferenceEquals(sender, MasterSlider)) MasterSlider.Value = e.NewValue;
+            if (!ReferenceEquals(sender, PanelMaster)) PanelMaster.Value = e.NewValue;
+        }
+        finally
+        {
+            _syncing = false;
+        }
     }
 
     private void OnBlackout(object sender, RoutedEventArgs e) =>

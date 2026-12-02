@@ -13,13 +13,19 @@ public sealed record FixtureState(
 
 public sealed record ColorState(double R, double G, double B);
 
-public sealed record ShowState(double Master, string Effect, double Speed, bool Blackout);
+public sealed record ShowState(double Master, string Effect, double Speed, bool Blackout, double Bpm, bool SyncEffectsToBeat, double BeatPhase);
+
+public sealed record PaletteState(Guid Id, string Name, string Kind, Guid? ParentId, int Fixtures, IReadOnlyList<Guid> Steps,
+    bool Active, bool Loop, bool BeatSync, double StepBeats, double HoldSeconds, double Fade);
+
+public sealed record ControlState(Guid Id, string Name, string Kind, Guid? Target, string? TargetName, bool Active, double Value, int Fixtures);
 
 public sealed record StatsState(double Fps, double FrameMs, long PacketsPerSecond, int UniversesInUse,
     int UniverseCount, int Fixtures, string Output, int Clients);
 
 /// <summary>Everything a UI or remote needs to draw the current show.</summary>
-public sealed record StateSnapshot(IReadOnlyList<FixtureState> Fixtures, ShowState Show, StatsState Stats);
+public sealed record StateSnapshot(IReadOnlyList<FixtureState> Fixtures, ShowState Show, StatsState Stats,
+    IReadOnlyList<PaletteState> Palette, IReadOnlyList<ControlState> Panel);
 
 /// <summary>
 /// Owns the engine, show and output, runs the frame loop on a background
@@ -124,10 +130,16 @@ public sealed class LightingController : IDisposable
                 f.Id, f.Name, KindName(f.Kind), f.Profile.Name, f.Address.Universe + 1, f.Address.Channel, f.Profile.Footprint,
                 f.X, f.Y, f.HasDimmer, f.HasColor, f.HasPosition, C(f.Color), R(f.Dimmer), R(f.Pan), R(f.Tilt),
                 C(f.Output), R(f.LivePan), R(f.LiveTilt))).ToList();
-            var show = new ShowState(Show.Master, Show.Effect.ToString().ToLowerInvariant(), Show.Speed, Show.Blackout);
+            var show = new ShowState(Show.Master, Show.Effect.ToString().ToLowerInvariant(), Show.Speed, Show.Blackout,
+                Show.Bpm, Show.SyncEffectsToBeat, R(Show.BeatPhase));
             var stats = new StatsState(R(_fps), R(_frameMs), _packetsPerSecond, Engine.UniversesInUse,
                 Engine.UniverseCount, Engine.FixtureCount, _outputLabel, RemoteClients);
-            return new StateSnapshot(fixtures, show, stats);
+            var palette = Show.Palette.Items.Select(p => new PaletteState(p.Id, p.Name, p.Kind.ToString().ToLowerInvariant(), p.ParentId,
+                p.Values.Count, p.Steps.ToList(), Show.IsActive(p.Id), p.Loop, p.BeatSync, p.StepBeats, p.HoldSeconds, p.Fade)).ToList();
+            var panel = Show.Panel.Select(c => new ControlState(c.Id, c.Name, ControlKindName(c.Kind), c.Target,
+                c.Target is { } t ? Show.Palette.Find(t)?.Name : null,
+                c.Target is { } a && Show.IsActive(a), R(c.Value), c.Fixtures.Count)).ToList();
+            return new StateSnapshot(fixtures, show, stats, palette, panel);
         }
     }
 
@@ -166,6 +178,175 @@ public sealed class LightingController : IDisposable
         }
     }
 
+    // ---------- preset palette ----------
+
+    public Guid AddFolder(string name, Guid? parent)
+    {
+        lock (_sync) return Show.Palette.AddFolder(name, parent).Id;
+    }
+
+    /// <summary>Saves the programmer values of the given fixtures (or all) as a new preset.</summary>
+    public Guid CapturePreset(string name, IReadOnlyCollection<int>? fixtures, Guid? parent, bool color = true, bool dimmer = true, bool position = true)
+    {
+        lock (_sync)
+        {
+            var ids = fixtures is { Count: > 0 } ? fixtures : Show.Fixtures.Select(f => f.Id).ToList();
+            return Show.Palette.AddPreset(name, Show.Capture(ids, color, dimmer, position), parent).Id;
+        }
+    }
+
+    public Guid AddSequence(string name, IEnumerable<Guid> presetSteps, Guid? parent)
+    {
+        lock (_sync) return Show.Palette.AddSequence(name, presetSteps, parent).Id;
+    }
+
+    /// <summary>Changes sequence settings. Pass null to leave a setting unchanged.</summary>
+    public void EditSequence(Guid id, IEnumerable<Guid>? steps = null, bool? loop = null, bool? beatSync = null,
+        double? stepBeats = null, double? holdSeconds = null, double? fade = null)
+    {
+        lock (_sync)
+        {
+            if (Show.Palette.Find(id) is not { Kind: PaletteKind.Sequence } seq) return;
+            if (steps is not null)
+            {
+                seq.Steps.Clear();
+                seq.Steps.AddRange(steps.Where(s => Show.Palette.Find(s)?.Kind == PaletteKind.Preset));
+            }
+            if (loop is { } l) seq.Loop = l;
+            if (beatSync is { } b) seq.BeatSync = b;
+            if (stepBeats is { } sb) seq.StepBeats = Math.Clamp(sb, 0.125, 64);
+            if (holdSeconds is { } h) seq.HoldSeconds = Math.Clamp(h, 0.05, 600);
+            if (fade is { } f) seq.Fade = Math.Clamp(f, 0, 1);
+        }
+    }
+
+    public void RenamePaletteItem(Guid id, string name)
+    {
+        lock (_sync)
+            if (Show.Palette.Find(id) is { } item && !string.IsNullOrWhiteSpace(name)) item.Name = name.Trim();
+    }
+
+    public void MovePaletteItem(Guid id, Guid? folder)
+    {
+        lock (_sync) Show.Palette.Move(id, folder);
+    }
+
+    public void RemovePaletteItem(Guid id)
+    {
+        lock (_sync) Show.RemovePaletteItem(id);
+    }
+
+    /// <summary>Copies a preset into the programmer, or starts/stops a sequence.</summary>
+    public void RecallPaletteItem(Guid id)
+    {
+        lock (_sync)
+        {
+            switch (Show.Palette.Find(id)?.Kind)
+            {
+                case PaletteKind.Preset:
+                    Show.ApplyPresetToProgrammer(id);
+                    break;
+                case PaletteKind.Sequence:
+                    Show.Toggle(id);
+                    break;
+            }
+        }
+    }
+
+    // ---------- control panel ----------
+
+    public Guid AddButton(string name, Guid target)
+    {
+        lock (_sync)
+        {
+            var c = new ControlItem { Name = name, Kind = ControlKind.Button, Target = target };
+            Show.Panel.Add(c);
+            return c.Id;
+        }
+    }
+
+    public Guid AddFader(string name, ControlKind kind, IEnumerable<int>? fixtures = null)
+    {
+        if (kind == ControlKind.Button) throw new ArgumentException("Use AddButton for buttons.", nameof(kind));
+        lock (_sync)
+        {
+            var c = new ControlItem
+            {
+                Name = name, Kind = kind,
+                Fixtures = fixtures?.Where(id => Show.Find(id) is not null).Distinct().ToList() ?? new(),
+                Value = kind == ControlKind.SpeedFader ? Show.Speed : 1,
+            };
+            Show.Panel.Add(c);
+            return c.Id;
+        }
+    }
+
+    public void RenameControl(Guid id, string name)
+    {
+        lock (_sync)
+            if (Show.Panel.FirstOrDefault(c => c.Id == id) is { } c && !string.IsNullOrWhiteSpace(name)) c.Name = name.Trim();
+    }
+
+    public void RemoveControl(Guid id)
+    {
+        lock (_sync) Show.Panel.RemoveAll(c => c.Id == id);
+    }
+
+    /// <summary>Moves a control one place left (-1) or right (+1).</summary>
+    public void MoveControl(Guid id, int delta)
+    {
+        lock (_sync)
+        {
+            int i = Show.Panel.FindIndex(c => c.Id == id);
+            int j = i + delta;
+            if (i < 0 || j < 0 || j >= Show.Panel.Count) return;
+            (Show.Panel[i], Show.Panel[j]) = (Show.Panel[j], Show.Panel[i]);
+        }
+    }
+
+    /// <summary>Button: toggles its preset or sequence. Fader: sets its value (0..1).</summary>
+    public void OperateControl(Guid id, double? value = null)
+    {
+        lock (_sync)
+        {
+            if (Show.Panel.FirstOrDefault(c => c.Id == id) is not { } c) return;
+            switch (c.Kind)
+            {
+                case ControlKind.Button when c.Target is { } t:
+                    Show.Toggle(t);
+                    break;
+                case ControlKind.GroupFader when value is { } v:
+                    c.Value = double.IsFinite(v) ? Math.Clamp(v, 0, 1) : c.Value;
+                    break;
+                case ControlKind.SpeedFader when value is { } v:
+                    c.Value = double.IsFinite(v) ? Math.Clamp(v, 0, 1) : c.Value;
+                    Show.Speed = c.Value;
+                    break;
+            }
+        }
+    }
+
+    public void ReleaseAll()
+    {
+        lock (_sync) Show.ReleaseAll();
+    }
+
+    // ---------- tempo ----------
+
+    public void TapTempo()
+    {
+        lock (_sync) Show.TapTempo();
+    }
+
+    public void SetTempo(double? bpm = null, bool? syncEffects = null)
+    {
+        lock (_sync)
+        {
+            if (bpm is { } b) Show.Bpm = b;
+            if (syncEffects is { } s) Show.SyncEffectsToBeat = s;
+        }
+    }
+
     /// <summary>Removes every fixture (an empty stage).</summary>
     public void NewShow()
     {
@@ -187,6 +368,7 @@ public sealed class LightingController : IDisposable
         {
             var backup = ShowFile.Serialize(Show);
             Show.Clear();
+            Show.ReleaseAll();
             try
             {
                 ShowFile.Apply(file, Show);
@@ -210,6 +392,13 @@ public sealed class LightingController : IDisposable
             return Scheduler.Tick(now);
         }
     }
+
+    public static string ControlKindName(ControlKind kind) => kind switch
+    {
+        ControlKind.Button => "button",
+        ControlKind.GroupFader => "group-fader",
+        _ => "speed-fader",
+    };
 
     public static string KindName(FixtureKind kind) => kind switch
     {

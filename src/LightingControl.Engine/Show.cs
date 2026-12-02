@@ -64,7 +64,10 @@ public sealed record ShowChange(double? Master = null, Effect? Effect = null, do
 public sealed class Show(DmxEngine engine)
 {
     private readonly Dictionary<int, ShowFixture> _byId = new();
+    private readonly List<ActivePlayback> _active = new();
+    private readonly TapTempo _tap = new();
     private double _phase;
+    private double _beatPhase;
 
     public DmxEngine Engine { get; } = engine;
     /// <summary>Fixtures in stage order. Ids are stable and never reused.</summary>
@@ -73,6 +76,97 @@ public sealed class Show(DmxEngine engine)
     public Effect Effect { get; set; } = Effect.None;
     public double Speed { get; set; } = 0.4;
     public bool Blackout { get; set; }
+
+    public Palette Palette { get; } = new();
+    public List<ControlItem> Panel { get; } = new();
+
+    private double _bpm = 120;
+    public double Bpm
+    {
+        get => _bpm;
+        set => _bpm = double.IsFinite(value) ? Math.Clamp(value, 20, 300) : 120;
+    }
+
+    /// <summary>When on, effects run one cycle per bar (4 beats) at the current BPM instead of using Speed.</summary>
+    public bool SyncEffectsToBeat { get; set; }
+
+    /// <summary>Show clock in seconds (advances with Step).</summary>
+    public double Time { get; private set; }
+
+    /// <summary>Position within the current beat, 0..1, for blinking the BPM light.</summary>
+    public double BeatPhase => _beatPhase - Math.Floor(_beatPhase);
+
+    public IReadOnlyList<Guid> ActiveItems => _active.Select(a => a.ItemId).ToList();
+
+    public bool IsActive(Guid id) => _active.Any(a => a.ItemId == id);
+
+    /// <summary>Starts a preset or sequence as a layer above the programmer. The newest layer wins.</summary>
+    public void Activate(Guid id)
+    {
+        if (Palette.Find(id) is not { Kind: not PaletteKind.Folder }) return;
+        _active.RemoveAll(a => a.ItemId == id);
+        _active.Add(new ActivePlayback(id, Time));
+    }
+
+    public void Deactivate(Guid id) => _active.RemoveAll(a => a.ItemId == id);
+
+    public bool Toggle(Guid id)
+    {
+        if (IsActive(id))
+        {
+            Deactivate(id);
+            return false;
+        }
+        Activate(id);
+        return IsActive(id);
+    }
+
+    public void ReleaseAll() => _active.Clear();
+
+    public void TapTempo()
+    {
+        if (_tap.Tap(Time) is { } bpm) Bpm = Math.Round(bpm, 1);
+    }
+
+    /// <summary>Copies a preset's values into the programmer (the base layer).</summary>
+    public void ApplyPresetToProgrammer(Guid id)
+    {
+        if (Palette.Find(id) is not { Kind: PaletteKind.Preset } preset) return;
+        foreach (var (fixtureId, v) in preset.Values)
+        {
+            if (Find(fixtureId) is not { } f) continue;
+            if (v.Color is { } c) f.Color = c;
+            if (v.Dimmer is { } d) f.Dimmer = d;
+            if (v.Pan is { } p) f.Pan = p;
+            if (v.Tilt is { } t) f.Tilt = t;
+        }
+    }
+
+    /// <summary>Builds preset values from the programmer for the given fixtures.</summary>
+    public Dictionary<int, PresetValues> Capture(IEnumerable<int> fixtureIds, bool color = true, bool dimmer = true, bool position = true)
+    {
+        var values = new Dictionary<int, PresetValues>();
+        foreach (int id in fixtureIds)
+        {
+            if (Find(id) is not { } f) continue;
+            values[id] = new PresetValues(
+                color && f.HasColor ? f.Color : null,
+                dimmer ? f.Dimmer : null,
+                position && f.HasPosition ? f.Pan : null,
+                position && f.HasPosition ? f.Tilt : null);
+        }
+        return values;
+    }
+
+    /// <summary>Removes a palette item and stops it, along with buttons that pointed at it.</summary>
+    public void RemovePaletteItem(Guid id)
+    {
+        foreach (var removed in Palette.Remove(id))
+        {
+            Deactivate(removed);
+            foreach (var b in Panel.Where(c => c.Target == removed)) b.Target = null;
+        }
+    }
 
     public ShowFixture? Find(int id) => _byId.GetValueOrDefault(id);
 
@@ -96,11 +190,17 @@ public sealed class Show(DmxEngine engine)
         if (!_byId.Remove(id, out var f)) return;
         Engine.Unpatch(id);
         Fixtures.Remove(f);
+        Palette.ForgetFixture(id);
+        foreach (var c in Panel) c.Fixtures.Remove(id);
     }
 
+    /// <summary>Removes every fixture, preset, sequence and control.</summary>
     public void Clear()
     {
         foreach (var f in Fixtures.ToList()) Remove(f.Id);
+        _active.Clear();
+        Palette.Items.Clear();
+        Panel.Clear();
     }
 
     public void Move(int id, double x, double y)
@@ -152,15 +252,30 @@ public sealed class Show(DmxEngine engine)
     /// <summary>Advances effects by <paramref name="dt"/> seconds and writes values into the engine.</summary>
     public void Step(double dt)
     {
-        _phase += dt * (0.05 + Speed * 1.5);
+        Time += dt;
+        _beatPhase += dt * Bpm / 60;
+        _phase += SyncEffectsToBeat ? dt * Bpm / 60 / 4 : dt * (0.05 + Speed * 1.5);
         int count = Math.Max(Fixtures.Count, 1);
         double master = Blackout ? 0 : Master;
         int lit = (int)Math.Floor(_phase * count * 2) % count;
+        var layers = _active.Select(a => (Playback: a, Item: Palette.Find(a.ItemId))).Where(l => l.Item is not null).ToList();
+        var faders = Panel.Where(c => c.Kind == ControlKind.GroupFader && c.Fixtures.Count > 0).ToList();
         for (int index = 0; index < Fixtures.Count; index++)
         {
             var f = Fixtures[index];
             var color = f.Color;
             double level = f.Dimmer, pan = f.Pan, tilt = f.Tilt;
+            foreach (var (playback, item) in layers)
+            {
+                var v = Evaluate(item!, playback, f.Id, new PresetValues(color, level, pan, tilt));
+                if (v is null) continue;
+                color = v.Color ?? color;
+                level = v.Dimmer ?? level;
+                pan = v.Pan ?? pan;
+                tilt = v.Tilt ?? tilt;
+            }
+            foreach (var fader in faders)
+                if (fader.Fixtures.Contains(f.Id)) level *= Math.Clamp(fader.Value, 0, 1);
             double offset = (double)index / count;
             switch (Effect)
             {
@@ -203,6 +318,41 @@ public sealed class Show(DmxEngine engine)
             f.LiveTilt = tilt;
         }
     }
+
+    /// <summary>Values a preset or sequence layer sets on one fixture right now, or null if none.</summary>
+    private PresetValues? Evaluate(PaletteItem item, ActivePlayback playback, int fixtureId, PresetValues below)
+    {
+        if (item.Kind == PaletteKind.Preset) return item.Values.GetValueOrDefault(fixtureId);
+        if (item.Kind != PaletteKind.Sequence) return null;
+
+        var steps = item.Steps.Select(Palette.Find).Where(p => p is { Kind: PaletteKind.Preset }).ToList();
+        if (steps.Count == 0) return null;
+        double stepLength = item.BeatSync ? Math.Max(item.StepBeats, 0.125) * 60 / Bpm : Math.Max(item.HoldSeconds, 0.05);
+        double t = Math.Max(0, Time - playback.StartedAt);
+        int index = (int)Math.Floor(t / stepLength);
+        if (!item.Loop && index >= steps.Count) return steps[^1]!.Values.GetValueOrDefault(fixtureId);
+        double within = t / stepLength - index;
+        var current = steps[index % steps.Count]!.Values.GetValueOrDefault(fixtureId);
+        var previous = index == 0 ? null : steps[(index - 1) % steps.Count]!.Values.GetValueOrDefault(fixtureId);
+        double k = item.Fade <= 0 || index == 0 ? 1 : Math.Min(1, within / item.Fade);
+        if (k >= 1 || (current is null && previous is null)) return current;
+
+        // Crossfade from the previous step to this one; values missing from a step fall back to the layer below.
+        var from = Merge(previous, below);
+        var to = Merge(current, below);
+        return new PresetValues(
+            Lerp(from.Color!.Value, to.Color!.Value, k),
+            Lerp(from.Dimmer!.Value, to.Dimmer!.Value, k),
+            Lerp(from.Pan!.Value, to.Pan!.Value, k),
+            Lerp(from.Tilt!.Value, to.Tilt!.Value, k));
+    }
+
+    private static PresetValues Merge(PresetValues? top, PresetValues below) =>
+        new(top?.Color ?? below.Color, top?.Dimmer ?? below.Dimmer, top?.Pan ?? below.Pan, top?.Tilt ?? below.Tilt);
+
+    private static double Lerp(double a, double b, double k) => a + (b - a) * k;
+
+    private static Rgb Lerp(Rgb a, Rgb b, double k) => new(Lerp(a.R, b.R, k), Lerp(a.G, b.G, k), Lerp(a.B, b.B, k));
 
     private static double Clamp01(double v) => double.IsFinite(v) ? Math.Clamp(v, 0, 1) : 0;
 }

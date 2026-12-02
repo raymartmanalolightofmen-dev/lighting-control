@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:LightingControl.App"
-        Title="Lighting Control" Width="1320" Height="820" MinWidth="900" MinHeight="600"
+        Title="Lighting Control" Width="1600" Height="960" MinWidth="1200" MinHeight="720" WindowState="Maximized"
         Background="{StaticResource Bg}" WindowStartupLocation="CenterScreen"
         PreviewKeyDown="OnWindowKeyDown">
   <Grid>
@@ -45,42 +45,168 @@
     <Grid Grid.Row="1">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="350"/>
+        <ColumnDefinition Width="300"/>
+        <ColumnDefinition Width="340"/>
       </Grid.ColumnDefinitions>
 
-      <!-- Stage preview -->
+      <!-- Live preview and control panel -->
       <Grid Grid.Column="0">
-        <local:StageView x:Name="Stage"/>
-        <TextBlock x:Name="StageHint" Text="Click fixtures to select them. Ctrl+click adds to the selection." Foreground="{StaticResource Muted}"
-                   FontSize="12" Margin="12" VerticalAlignment="Bottom" HorizontalAlignment="Right" IsHitTestVisible="False"/>
-        <Border x:Name="LibraryPanel" Visibility="Collapsed" Width="230" HorizontalAlignment="Left" Margin="10"
-                VerticalAlignment="Top" Style="{StaticResource Card}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="260"/>
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0">
+          <local:StageView x:Name="Stage"/>
+          <TextBlock x:Name="StageHint" Text="Click fixtures to select them. Ctrl+click adds to the selection." Foreground="{StaticResource Muted}"
+                     FontSize="12" Margin="12" VerticalAlignment="Bottom" HorizontalAlignment="Right" IsHitTestVisible="False"/>
+          <Border x:Name="LibraryPanel" Visibility="Collapsed" Width="230" HorizontalAlignment="Left" Margin="10"
+                  VerticalAlignment="Top" Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Style="{StaticResource CardTitle}" Text="FIXTURE LIBRARY"/>
+              <TextBlock Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"
+                         Text="Drag a fixture onto the stage, or double-click to add it in the middle."/>
+              <ListBox x:Name="LibraryList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource Text}"
+                       DisplayMemberPath="Label"
+                       PreviewMouseLeftButtonDown="OnLibraryMouseDown" PreviewMouseMove="OnLibraryMouseMove"
+                       MouseDoubleClick="OnLibraryDoubleClick">
+                <ListBox.ItemContainerStyle>
+                  <Style TargetType="ListBoxItem">
+                    <Setter Property="Padding" Value="8,7"/>
+                    <Setter Property="Margin" Value="0,0,0,4"/>
+                    <Setter Property="Cursor" Value="Hand"/>
+                    <Setter Property="Background" Value="#222939"/>
+                    <Setter Property="Foreground" Value="#E8EBF2"/>
+                  </Style>
+                </ListBox.ItemContainerStyle>
+              </ListBox>
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <!-- Control panel -->
+        <Border Grid.Row="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+                Padding="10" PreviewMouseDown="OnPanelFocus" GotKeyboardFocus="OnPanelFocus">
+          <DockPanel>
+            <!-- Master, tempo -->
+            <Border DockPanel.Dock="Left" Style="{StaticResource Card}" Margin="0,0,10,0" Width="190">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Left" Margin="0,0,10,0">
+                  <TextBlock Text="MASTER" Style="{StaticResource CardTitle}"/>
+                  <Slider x:Name="PanelMaster" Orientation="Vertical" Height="150" Value="1" HorizontalAlignment="Center"
+                          ValueChanged="OnMasterChanged" Margin="0"/>
+                  <TextBlock x:Name="PanelMasterValue" Text="100%" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="TEMPO" Style="{StaticResource CardTitle}"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                    <Ellipse x:Name="BeatLight" Width="12" Height="12" Fill="#3A4256" Margin="0,0,8,0"/>
+                    <TextBox x:Name="BpmBox" Width="54" Text="120" KeyDown="OnBpmKey" LostFocus="OnBpmCommit"/>
+                    <TextBlock Text=" BPM" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                  </StackPanel>
+                  <Button Content="Tap" Click="OnTap" ToolTip="T" Padding="10,10" Margin="0,0,0,6"/>
+                  <CheckBox x:Name="SyncEffectsBox" Content="Effects follow BPM" Foreground="{StaticResource Text}" FontSize="12"
+                            Click="OnSyncEffects" Margin="0,0,0,8"/>
+                  <Button Content="Release all" Click="OnReleaseAll" ToolTip="R"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+              <TextBlock Text="CONTROL PANEL" FontWeight="SemiBold" FontSize="12" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="+ Fader for selection" Click="OnAddGroupFader" Margin="0,0,6,0"/>
+                <Button Content="+ Speed fader" Click="OnAddSpeedFader" Margin="0,0,6,0"/>
+                <Button x:Name="EditPanelButton" Content="Edit panel" Click="OnToggleEditPanel" Margin="0" ToolTip="E"/>
+              </StackPanel>
+            </DockPanel>
+            <TextBlock x:Name="PanelEmpty" DockPanel.Dock="Top" Foreground="{StaticResource Muted}" TextWrapping="Wrap" FontSize="12"
+                       Text="Save a preset or sequence, then choose 'Add to control panel' to make a button for it. Buttons and faders also appear on the phone remote."/>
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <WrapPanel x:Name="PanelItems" Orientation="Horizontal"/>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- Preset palette and shortcuts -->
+      <Grid Grid.Column="1" Background="{StaticResource Panel}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,1" Padding="10">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+              <TextBlock Text="PRESET PALETTE" FontWeight="SemiBold" FontSize="12" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+            </DockPanel>
+            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+              <Button Content="+ Preset" Click="OnNewPreset" ToolTip="Save the selected lights' current look (Ctrl+P)"/>
+              <Button Content="+ Sequence" Click="OnNewSequence" ToolTip="Create a sequence from the selected preset"/>
+              <Button Content="+ Folder" Click="OnNewFolder" ToolTip="Ctrl+Shift+N"/>
+            </WrapPanel>
+            <Border x:Name="PaletteDetails" DockPanel.Dock="Bottom" Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="Collapsed">
+              <StackPanel>
+                <TextBox x:Name="PaletteNameBox" Margin="0,0,0,6" KeyDown="OnPaletteNameKey"/>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="Folder" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Width="50"/>
+                  <ComboBox x:Name="PaletteFolderBox" DisplayMemberPath="Name" SelectionChanged="OnPaletteFolderChanged"/>
+                </DockPanel>
+                <WrapPanel>
+                  <Button x:Name="RecallButton" Content="Recall" Click="OnRecallPalette" ToolTip="Enter"/>
+                  <Button x:Name="AddToPanelButton" Content="Add to control panel" Click="OnAddPaletteToPanel"/>
+                  <Button Content="Delete" Foreground="#FF9AA5" Click="OnDeletePalette" ToolTip="Delete"/>
+                </WrapPanel>
+                <StackPanel x:Name="SequenceEditor" Visibility="Collapsed" Margin="0,6,0,0">
+                  <TextBlock Text="Steps" Foreground="{StaticResource Muted}" FontSize="12"/>
+                  <ListBox x:Name="StepList" Height="90" Margin="0,4,0,4" Background="#10141C" Foreground="{StaticResource Text}" BorderBrush="{StaticResource Line}"/>
+                  <DockPanel Margin="0,0,0,6">
+                    <Button DockPanel.Dock="Right" Content="Add" Margin="6,0,0,0" Click="OnAddStep"/>
+                    <Button DockPanel.Dock="Right" Content="Remove" Margin="6,0,0,0" Click="OnRemoveStep"/>
+                    <ComboBox x:Name="StepPresetBox" DisplayMemberPath="Name"/>
+                  </DockPanel>
+                  <WrapPanel Margin="0,0,0,4">
+                    <CheckBox x:Name="LoopBox" Content="Loop" Foreground="{StaticResource Text}" Margin="0,0,12,0" Click="OnSequenceSettings"/>
+                    <CheckBox x:Name="BeatSyncBox" Content="Follow BPM" Foreground="{StaticResource Text}" Click="OnSequenceSettings"/>
+                  </WrapPanel>
+                  <DockPanel Margin="0,0,0,4">
+                    <TextBlock x:Name="StepTimeLabel" Text="Seconds per step" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Width="120"/>
+                    <TextBox x:Name="StepTimeBox" LostFocus="OnSequenceSettings" KeyDown="OnSequenceTimeKey"/>
+                  </DockPanel>
+                  <DockPanel>
+                    <TextBlock Text="Crossfade" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Width="120"/>
+                    <Slider x:Name="FadeSlider" Margin="0" ValueChanged="OnFadeChanged"/>
+                  </DockPanel>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <TreeView x:Name="PaletteTree" Background="Transparent" BorderThickness="0" Foreground="{StaticResource Text}"
+                      SelectedItemChanged="OnPaletteSelected" MouseDoubleClick="OnPaletteDoubleClick"
+                      GotKeyboardFocus="OnPaletteFocus" PreviewMouseDown="OnPaletteFocus"/>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="1" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0" Padding="10" Background="#10141C">
           <StackPanel>
-            <TextBlock Style="{StaticResource CardTitle}" Text="FIXTURE LIBRARY"/>
-            <TextBlock Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"
-                       Text="Drag a fixture onto the stage, or double-click to add it in the middle."/>
-            <ListBox x:Name="LibraryList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource Text}"
-                     DisplayMemberPath="Label"
-                     PreviewMouseLeftButtonDown="OnLibraryMouseDown" PreviewMouseMove="OnLibraryMouseMove"
-                     MouseDoubleClick="OnLibraryDoubleClick">
-              <ListBox.ItemContainerStyle>
-                <Style TargetType="ListBoxItem">
-                  <Setter Property="Padding" Value="8,7"/>
-                  <Setter Property="Margin" Value="0,0,0,4"/>
-                  <Setter Property="Cursor" Value="Hand"/>
-                  <Setter Property="Background" Value="#222939"/>
-                  <Setter Property="Foreground" Value="#E8EBF2"/>
-                </Style>
-              </ListBox.ItemContainerStyle>
-            </ListBox>
+            <TextBlock x:Name="ShortcutsTitle" Text="SHORTCUTS" FontWeight="SemiBold" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,0,0,6"/>
+            <ItemsControl x:Name="ShortcutList">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,1">
+                    <Border DockPanel.Dock="Left" Background="#222939" CornerRadius="4" Padding="6,1" Margin="0,0,8,0" MinWidth="64">
+                      <TextBlock Text="{Binding Keys}" FontFamily="Consolas" FontSize="11" HorizontalAlignment="Center"/>
+                    </Border>
+                    <TextBlock Text="{Binding Action}" FontSize="12" Foreground="#C8CDDA"/>
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
           </StackPanel>
         </Border>
       </Grid>
 
-      <!-- Control panel -->
-      <Border Grid.Column="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
+      <!-- Programmer: selection, colour, position, effects, output -->
+      <Border Grid.Column="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12">
           <StackPanel>
+            <TextBlock Text="PROGRAMMER" FontWeight="SemiBold" FontSize="12" Foreground="{StaticResource Muted}" Margin="2,0,0,8"/>
             <Border x:Name="DesignCard" Style="{StaticResource Card}" Visibility="Collapsed" BorderBrush="{StaticResource Accent}">
               <StackPanel>
                 <TextBlock Style="{StaticResource CardTitle}" Text="FIXTURE"/>

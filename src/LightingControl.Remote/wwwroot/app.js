@@ -160,6 +160,56 @@ $('blackout').addEventListener('click', () => {
 
 const pct = (v) => `${Math.round(Number(v) * 100)}%`;
 
+// ---------- control panel (buttons and faders built in the Windows app) ----------
+$('tap').addEventListener('click', () => socket?.send(JSON.stringify({ type: 'tap' })));
+$('release').addEventListener('click', () => socket?.send(JSON.stringify({ type: 'release' })));
+
+let panelKey = '';
+function renderPanel() {
+  const panel = state.panel || [];
+  const key = panel.map((c) => `${c.id}:${c.name}:${c.kind}`).join('|');
+  if (key !== panelKey) {
+    panelKey = key;
+    const buttons = $('cue-buttons');
+    const faders = $('cue-faders');
+    buttons.replaceChildren();
+    faders.replaceChildren();
+    for (const c of panel) {
+      if (c.kind === 'button') {
+        const b = document.createElement('button');
+        b.textContent = c.name;
+        b.dataset.id = c.id;
+        b.addEventListener('click', () => socket?.send(JSON.stringify({ type: 'control', id: c.id })));
+        buttons.appendChild(b);
+      } else {
+        const label = document.createElement('label');
+        label.className = 'slider';
+        label.innerHTML = '<span><span class="name"></span> <output></output></span><input type="range" min="0" max="1" step="0.001">';
+        label.querySelector('.name').textContent = c.name;
+        const input = label.querySelector('input');
+        input.id = `fader-${c.id}`;
+        label.querySelector('output').id = `fader-${c.id}-out`;
+        input.addEventListener('input', () => {
+          label.querySelector('output').textContent = pct(input.value);
+          send(input.id, { type: 'control', id: c.id, value: Number(input.value) });
+        });
+        faders.appendChild(label);
+      }
+    }
+  }
+  for (const c of panel) {
+    if (c.kind === 'button') {
+      const b = $('cue-buttons').querySelector(`[data-id="${c.id}"]`);
+      b?.classList.toggle('active', c.active);
+    } else {
+      setSlider(`fader-${c.id}`, c.value);
+    }
+  }
+  $('panel-empty').hidden = panel.length > 0;
+  $('bpm').textContent = Math.round(state.show.bpm);
+  $('beat').classList.toggle('on', state.show.beatPhase < 0.2);
+}
+
 // Keep controls in step with the engine (another phone may have changed them),
 // but never fight a control the user is touching right now.
 let activeInput = null;
@@ -168,7 +218,7 @@ document.addEventListener('pointerup', () => { activeInput = null; });
 
 function setSlider(id, value) {
   const el = $(id);
-  if (el === activeInput || pending.has(id)) return;
+  if (!el || el === activeInput || pending.has(id)) return;
   el.value = value;
   $(`${id}-out`).textContent = pct(value);
 }
@@ -186,6 +236,7 @@ function syncControls() {
   $('stat-output').textContent = stats.output;
   $('stat-output').title = `${stats.output}: ${stats.fixtures} fixtures, ${stats.packetsPerSecond} packets/s, ${stats.clients} connected`;
   syncSelectedControls();
+  renderPanel();
 }
 
 function syncSelectedControls() {

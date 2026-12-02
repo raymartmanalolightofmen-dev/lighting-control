@@ -84,7 +84,15 @@ public class ShowAndRemoteTests
         var received = await ws.ReceiveAsync(buffer, new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
         Assert.Contains("\"type\":\"state\"", Encoding.UTF8.GetString(buffer, 0, received.Count));
 
+        var preset = c.CapturePreset("All red", null, null);
+        var button = c.AddButton("Red", preset);
+        await Send($$"""{"type":"control","id":"{{button}}"}""");
+        await Send("""{"type":"tempo","bpm":140}""");
+        await Send("""{"type":"control","id":"not-a-guid"}""");
+
         await Task.Delay(200);
+        Assert.True(c.Show.IsActive(preset));
+        Assert.Equal(140, c.Show.Bpm);
         Assert.Equal(Effect.Rainbow, c.Show.Effect);
         Assert.Equal(0.3, c.Show.Master);
         Assert.Equal(new Rgb(0, 1, 0), c.Show.Fixtures[0].Color);

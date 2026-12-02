@@ -108,7 +108,7 @@ public sealed class RemoteServer : IAsyncDisposable
     {
         _controller.RemoteClients = _clients.Count;
         var s = _controller.Snapshot();
-        return JsonSerializer.Serialize(new { type = "state", fixtures = s.Fixtures, show = s.Show, stats = s.Stats }, Json);
+        return JsonSerializer.Serialize(new { type = "state", fixtures = s.Fixtures, show = s.Show, stats = s.Stats, palette = s.Palette, panel = s.Panel }, Json);
     }
 
     private async Task HandleWebSocket(HttpContext context)
@@ -188,9 +188,27 @@ public sealed class RemoteServer : IAsyncDisposable
                     _controller.Apply(new ShowChange(Num(root, "master"), effect, Num(root, "speed"), blackout));
                     break;
                 }
+                case "control" when Id(root) is { } control:
+                    _controller.OperateControl(control, Num(root, "value"));
+                    break;
+                case "recall" when Id(root) is { } item:
+                    _controller.RecallPaletteItem(item);
+                    break;
+                case "tap":
+                    _controller.TapTempo();
+                    break;
+                case "tempo":
+                    _controller.SetTempo(Num(root, "bpm"));
+                    break;
+                case "release":
+                    _controller.ReleaseAll();
+                    break;
             }
         }
     }
+
+    private static Guid? Id(JsonElement obj) =>
+        obj.TryGetProperty("id", out var v) && v.ValueKind == JsonValueKind.String && Guid.TryParse(v.GetString(), out var g) ? g : null;
 
     private static double? Num(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;

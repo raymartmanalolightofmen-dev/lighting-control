@@ -26,8 +26,11 @@ Windows app (engine + interface) ──sACN / Art-Net──▶ Lights
 | sACN (multicast or unicast) and Art-Net output with keep-alives | Working |
 | Windows app: stage preview, selection, colour, intensity, pan/tilt, effects, master, blackout, output settings | First version |
 | Stage designer: drag fixtures from a library onto the stage, auto-patching, drag to arrange, rename and re-address, delete, save/open `.lcshow` files | First version |
+| Preset palette: presets and sequences in folders, layered on the programmer (newest wins), crossfades, BPM-synced sequences | First version |
+| Control panel: cue buttons, group and speed faders, master, BPM with tap tempo, release all (also on the phone remote) | First version |
+| Context-aware shortcuts panel and keyboard shortcuts | First version |
 | Phone remote served by the app, live-synced over WebSocket | Working |
-| Full fixture library, presets, cues, cuelists, live pages, installer | Planned |
+| Full fixture library, cue lists with timing, installer | Planned |
 
 ## Project layout
 
