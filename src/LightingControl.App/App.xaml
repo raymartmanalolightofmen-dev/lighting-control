@@ -5,7 +5,7 @@
   <Application.Resources>
     <SolidColorBrush x:Key="Bg" Color="#0B0D12"/>
     <SolidColorBrush x:Key="Panel" Color="#141821"/>
-    <SolidColorBrush x:Key="Card" Color="#1A1F2B"/>
+    <SolidColorBrush x:Key="CardBg" Color="#1A1F2B"/>
     <SolidColorBrush x:Key="Line" Color="#262D3B"/>
     <SolidColorBrush x:Key="Text" Color="#E8EBF2"/>
     <SolidColorBrush x:Key="Muted" Color="#8B93A7"/>
@@ -25,7 +25,7 @@
     </Style>
 
     <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource Card}"/>
+      <Setter Property="Background" Value="{StaticResource CardBg}"/>
       <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="CornerRadius" Value="10"/>
