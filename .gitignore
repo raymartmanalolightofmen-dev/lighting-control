@@ -1,6 +1,6 @@
-.build/
-.swiftpm/
-*.xcodeproj
-xcuserdata/
-DerivedData/
+bin/
+obj/
+artifacts/
+*.user
+.vs/
 .DS_Store

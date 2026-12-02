@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Lighting Control Remote</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo" aria-hidden="true"></span>Lighting Control</div>
+    <div class="stats" id="stats">
+      <span class="pill" id="conn"><i class="dot"></i><span>Connecting…</span></span>
+      <span class="pill" id="stat-fps" title="Output frames per second">– fps</span>
+      <span class="pill" id="stat-load" title="Engine work per frame">– ms</span>
+      <span class="pill" id="stat-universes" title="Universes in use">– universes</span>
+      <span class="pill wide" id="stat-output" title="Output">–</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stage-wrap" aria-label="Stage preview">
+      <canvas id="stage"></canvas>
+      <div class="stage-hint">Tap fixtures to select them</div>
+    </section>
+
+    <aside class="panel">
+      <section class="card">
+        <h2>Selection <span class="muted" id="sel-count">0 selected</span></h2>
+        <div class="chips" id="select-groups">
+          <button data-select="all">All</button>
+          <button data-select="par">PARs</button>
+          <button data-select="pixel">Pixels</button>
+          <button data-select="moving-head">Heads</button>
+          <button data-select="none">None</button>
+        </div>
+      </section>
+
+      <section class="card" id="color-card">
+        <h2>Colour</h2>
+        <div class="swatches" id="swatches"></div>
+        <label class="row">
+          <span>Custom</span>
+          <input type="color" id="color-input" value="#ffffff">
+        </label>
+        <label class="slider">
+          <span>Intensity <output id="dimmer-out">100%</output></span>
+          <input type="range" id="dimmer" min="0" max="1" step="0.001" value="1">
+        </label>
+      </section>
+
+      <section class="card" id="position-card" hidden>
+        <h2>Position <span class="muted">moving heads</span></h2>
+        <div class="xy" id="xy" role="slider" aria-label="Pan and tilt" tabindex="0">
+          <div class="xy-dot" id="xy-dot"></div>
+        </div>
+        <button class="ghost" id="center">Centre</button>
+      </section>
+
+      <section class="card">
+        <h2>Effects</h2>
+        <div class="segmented" id="effects">
+          <button data-effect="none">Off</button>
+          <button data-effect="rainbow">Rainbow</button>
+          <button data-effect="pulse">Pulse</button>
+          <button data-effect="chase">Chase</button>
+          <button data-effect="circle">Circle</button>
+        </div>
+        <label class="slider">
+          <span>Speed <output id="speed-out"></output></span>
+          <input type="range" id="speed" min="0" max="1" step="0.001" value="0.4">
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Master</h2>
+        <label class="slider">
+          <span>Master <output id="master-out">100%</output></span>
+          <input type="range" id="master" min="0" max="1" step="0.001" value="1">
+        </label>
+        <button class="blackout" id="blackout">Blackout</button>
+      </section>
+    </aside>
+  </main>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>

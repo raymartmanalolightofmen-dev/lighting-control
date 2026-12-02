@@ -1,0 +1,225 @@
+using System.Diagnostics;
+
+namespace LightingControl.Engine;
+
+public enum OutputMode { DryRun, SacnMulticast, SacnUnicast, ArtNet }
+
+public sealed record OutputSettings(OutputMode Mode = OutputMode.SacnMulticast, string? Target = null);
+
+public sealed record FixtureState(
+    int Id, string Name, string Kind, int Universe, int Channel, double X, double Y,
+    bool HasDimmer, bool HasPosition, ColorState Color, double Dimmer, double Pan, double Tilt,
+    ColorState Output, double LivePan, double LiveTilt);
+
+public sealed record ColorState(double R, double G, double B);
+
+public sealed record ShowState(double Master, string Effect, double Speed, bool Blackout);
+
+public sealed record StatsState(double Fps, double FrameMs, long PacketsPerSecond, int UniversesInUse,
+    int UniverseCount, int Fixtures, string Output, int Clients);
+
+/// <summary>Everything a UI or remote needs to draw the current show.</summary>
+public sealed record StateSnapshot(IReadOnlyList<FixtureState> Fixtures, ShowState Show, StatsState Stats);
+
+/// <summary>
+/// Owns the engine, show and output, runs the frame loop on a background
+/// thread, and gives thread-safe access to the UI and the phone remote.
+/// </summary>
+public sealed class LightingController : IDisposable
+{
+    private readonly object _sync = new();
+    private readonly List<int> _loadFixtures = new();
+    private readonly double[] _loadValues = new double[3];
+    private Thread? _thread;
+    private volatile bool _running;
+    private UdpSender? _udp;
+    private string _outputLabel = "Off";
+    private double _fps, _frameMs;
+    private long _packetsPerSecond;
+
+    public LightingController(int universeCount = DmxEngine.DefaultUniverseCount, int loadUniverses = 0, double framesPerSecond = 44)
+    {
+        Engine = new DmxEngine(universeCount);
+        Show = new Show(Engine);
+        DemoRig.Patch(Show);
+        int end = Math.Min(2 + loadUniverses, universeCount);
+        for (int u = 2; u < end; u++)
+            for (int c = 1; c + 2 <= DmxEngine.ChannelsPerUniverse; c += 3)
+                _loadFixtures.Add(Engine.Patch(FixtureProfile.Rgb, new DmxAddress(u, c)));
+        Scheduler = new OutputScheduler(Engine, Array.Empty<IDmxTransport>());
+        FramesPerSecond = framesPerSecond;
+    }
+
+    public DmxEngine Engine { get; }
+    public Show Show { get; }
+    public OutputScheduler Scheduler { get; }
+    public double FramesPerSecond { get; }
+    public OutputSettings Output { get; private set; } = new(OutputMode.DryRun);
+
+    /// <summary>Connected phone remotes, shown in the status bar.</summary>
+    public int RemoteClients { get; set; }
+
+    /// <summary>Switches network output. Safe to call while running.</summary>
+    public void SetOutput(OutputSettings settings)
+    {
+        lock (_sync)
+        {
+            _udp?.Dispose();
+            _udp = null;
+            IDatagramSender sender;
+            if (settings.Mode == OutputMode.DryRun)
+            {
+                sender = new NullSender();
+            }
+            else
+            {
+                _udp = new UdpSender(broadcast: settings.Mode == OutputMode.ArtNet);
+                sender = _udp;
+            }
+            IDmxTransport transport = settings.Mode switch
+            {
+                OutputMode.ArtNet => new ArtNetTransport(sender, string.IsNullOrWhiteSpace(settings.Target) ? "255.255.255.255" : settings.Target.Trim()),
+                OutputMode.SacnUnicast => new SacnTransport(sender, unicastTarget: RequireTarget(settings)),
+                _ => new SacnTransport(sender),
+            };
+            Scheduler.Transports = new List<IDmxTransport> { transport };
+            _outputLabel = settings.Mode == OutputMode.DryRun ? "Off (nothing sent)" : transport.Label;
+            Output = settings;
+        }
+    }
+
+    public void Apply(FixtureChange change)
+    {
+        lock (_sync) Show.Apply(change);
+    }
+
+    public void Apply(ShowChange change)
+    {
+        lock (_sync) Show.Apply(change);
+    }
+
+    public void Start()
+    {
+        if (_running) return;
+        if (Scheduler.Transports.Count == 0) SetOutput(Output);
+        _running = true;
+        _thread = new Thread(Loop) { IsBackground = true, Name = "DMX output", Priority = ThreadPriority.AboveNormal };
+        _thread.Start();
+    }
+
+    public void Stop()
+    {
+        _running = false;
+        _thread?.Join(1000);
+        _thread = null;
+    }
+
+    public StateSnapshot Snapshot()
+    {
+        static double R(double v) => Math.Round(v, 3);
+        static ColorState C(Rgb c) => new(R(c.R), R(c.G), R(c.B));
+        lock (_sync)
+        {
+            var fixtures = Show.Fixtures.Select(f => new FixtureState(
+                f.Id, f.Name, KindName(f.Kind), f.Address.Universe + 1, f.Address.Channel, f.X, f.Y,
+                f.HasDimmer, f.HasPosition, C(f.Color), R(f.Dimmer), R(f.Pan), R(f.Tilt),
+                C(f.Output), R(f.LivePan), R(f.LiveTilt))).ToList();
+            var show = new ShowState(Show.Master, Show.Effect.ToString().ToLowerInvariant(), Show.Speed, Show.Blackout);
+            var stats = new StatsState(R(_fps), R(_frameMs), _packetsPerSecond, Engine.UniversesInUse,
+                Engine.UniverseCount, Engine.FixtureCount, _outputLabel, RemoteClients);
+            return new StateSnapshot(fixtures, show, stats);
+        }
+    }
+
+    /// <summary>Runs one frame immediately. Used by tests.</summary>
+    public int RunFrame(double dt, double now)
+    {
+        lock (_sync)
+        {
+            Show.Step(dt);
+            FillLoad(now);
+            return Scheduler.Tick(now);
+        }
+    }
+
+    public static string KindName(FixtureKind kind) => kind switch
+    {
+        FixtureKind.Par => "par",
+        FixtureKind.Pixel => "pixel",
+        _ => "moving-head",
+    };
+
+    public void Dispose()
+    {
+        Stop();
+        _udp?.Dispose();
+    }
+
+    private void Loop()
+    {
+        var clock = Stopwatch.StartNew();
+        double interval = 1.0 / FramesPerSecond;
+        double next = 0, last = 0, windowStart = 0, work = 0;
+        int frames = 0;
+        long packets = 0;
+        while (_running)
+        {
+            double now = clock.Elapsed.TotalSeconds;
+            if (now < next)
+            {
+                double wait = next - now;
+                if (wait > 0.002) Thread.Sleep(TimeSpan.FromSeconds(wait - 0.0015));
+                else Thread.Yield();
+                continue;
+            }
+            next += interval;
+            if (now - next > interval) next = now + interval;   // fell behind: don't try to catch up
+
+            packets += RunFrame(now - last, now);
+            last = now;
+            work += clock.Elapsed.TotalSeconds - now;
+            frames++;
+            if (now - windowStart >= 1)
+            {
+                double secs = now - windowStart;
+                _fps = frames / secs;
+                _frameMs = work / frames * 1000;
+                _packetsPerSecond = (long)(packets / secs);
+                windowStart = now;
+                frames = 0;
+                packets = 0;
+                work = 0;
+            }
+        }
+    }
+
+    private void FillLoad(double t)
+    {
+        int n = _loadFixtures.Count;
+        for (int i = 0; i < n; i++)
+        {
+            double h = (t * 0.2 + (double)i / n) % 1;
+            _loadValues[0] = h;
+            _loadValues[1] = 1 - h;
+            _loadValues[2] = 0.5;
+            Engine.SetValues(_loadFixtures[i], _loadValues);
+        }
+    }
+
+    private static string RequireTarget(OutputSettings s) =>
+        string.IsNullOrWhiteSpace(s.Target) ? throw new ArgumentException("Enter the IP address of the receiving device.") : s.Target.Trim();
+}
+
+/// <summary>A small demo stage: PARs, an LED pixel bar and moving heads.</summary>
+public static class DemoRig
+{
+    public static void Patch(Show show)
+    {
+        for (int i = 0; i < 12; i++)
+            show.Add(FixtureProfile.DimmerRgb, new DmxAddress(0, 1 + i * 4), $"PAR {i + 1}", FixtureKind.Par, 0.08 + i * 0.84 / 11, 0.78);
+        for (int i = 0; i < 24; i++)
+            show.Add(FixtureProfile.Rgb, new DmxAddress(0, 101 + i * 3), $"Pixel {i + 1}", FixtureKind.Pixel, 0.12 + i * 0.76 / 23, 0.52);
+        for (int i = 0; i < 6; i++)
+            show.Add(FixtureProfile.MovingHead16, new DmxAddress(1, 1 + i * 16), $"Head {i + 1}", FixtureKind.MovingHead, 0.15 + i * 0.7 / 5, 0.2);
+    }
+}
